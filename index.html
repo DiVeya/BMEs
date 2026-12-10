@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>BME280 · Датчик</title>
+<link rel="manifest" href="manifest.json">
+<style>
+  :root{
+    --bg:#0b0f1a; --card:#141a2b; --card2:#1a2138; --line:#26304d;
+    --text:#e8ecf6; --muted:#8b96b3;
+    --temp:#ff9f6e; --hum:#6ec7ff; --pres:#9f8bff; --batt:#7ee0a3;
+    --warn:#ffb84d; --bad:#ff6e7e; --ok:#7ee0a3;
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  html,body{height:100%}
+  body{
+    background:radial-gradient(1200px 700px at 80% -10%, #1b2547 0%, var(--bg) 55%);
+    color:var(--text); font-family:-apple-system,'Segoe UI',Roboto,sans-serif;
+    min-height:100vh; padding:20px 16px 32px;
+  }
+  .wrap{max-width:560px; margin:0 auto}
+  header{display:flex; align-items:center; justify-content:space-between; margin-bottom:18px}
+  h1{font-size:19px; font-weight:600; letter-spacing:.3px}
+  .status{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted)}
+  .dot{width:10px; height:10px; border-radius:50%; background:#555f7a; transition:.3s}
+  .dot.on{background:var(--ok); box-shadow:0 0 10px var(--ok)}
+  .dot.wait{background:var(--warn); box-shadow:0 0 10px var(--warn); animation:pulse 1.2s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  .grid{display:grid; grid-template-columns:1fr 1fr; gap:14px}
+  .card{
+    background:linear-gradient(160deg,var(--card),var(--card2));
+    border:1px solid var(--line); border-radius:18px; padding:16px 16px 12px;
+    position:relative; overflow:hidden;
+  }
+  .card.wide{grid-column:1/-1}
+  .label{font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:1.2px; margin-bottom:6px}
+  .value{font-size:34px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums}
+  .value small{font-size:16px; font-weight:500; color:var(--muted); margin-left:4px}
+  .trend{font-size:12px; margin-top:4px; min-height:16px; color:var(--muted)}
+  .trend.up{color:var(--bad)} .trend.down{color:var(--hum)} .trend.stable{color:var(--muted)}
+  canvas.spark{width:100%; height:46px; margin-top:10px; display:block}
+  .sub{font-size:13px; color:var(--muted); margin-top:6px}
+  .hint{font-size:13px; margin-top:4px; min-height:17px}
+  .btn{
+    display:block; width:100%; padding:14px; border:none; border-radius:14px;
+    background:linear-gradient(135deg,#5b8cff,#7c5bff); color:#fff; font-size:16px; font-weight:600;
+    cursor:pointer; margin-top:18px; transition:.2s;
+  }
+  .btn:active{transform:scale(.98)}
+  .btn[disabled]{opacity:.5; cursor:default}
+  .err{color:var(--bad); font-size:13px; margin-top:10px; text-align:center; min-height:17px}
+  .updated{font-size:12px; color:var(--muted); text-align:center; margin-top:12px; min-height:15px}
+  .battbar{height:8px; border-radius:6px; background:#232c48; margin-top:10px; overflow:hidden}
+  .battbar>div{height:100%; width:0%; border-radius:6px; background:var(--batt); transition:width .6s}
+  .battbar.low>div{background:var(--warn)} .battbar.crit>div{background:var(--bad)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>BME280 · Датчик</h1>
+    <div class="status"><span class="dot" id="dot"></span><span id="status">Не подключено</span></div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Температура</div>
+      <div class="value" id="tV" style="color:var(--temp)">--<small>°C</small></div>
+      <div class="trend" id="tT">&nbsp;</div>
+      <canvas class="spark" id="tS"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">Влажность</div>
+      <div class="value" id="hV" style="color:var(--hum)">--<small>%</small></div>
+      <div class="trend" id="hT">&nbsp;</div>
+      <canvas class="spark" id="hS"></canvas>
+    </div>
+    <div class="card wide">
+      <div class="label">Давление</div>
+      <div class="value" id="pV" style="color:var(--pres)">--<small>мм рт. ст.</small></div>
+      <div class="trend" id="pT">&nbsp;</div>
+      <canvas class="spark" id="pS"></canvas>
+      <div class="hint" id="pH">&nbsp;</div>
+    </div>
+    <div class="card wide">
+      <div class="label">Батарея</div>
+      <div class="value" id="bV">--<small>В</small></div>
+      <div class="battbar" id="bBar"><div id="bFill"></div></div>
+      <div class="hint" id="bH">Напряжение с датчика (ADC)</div>
+    </div>
+  </div>
+
+  <button class="btn" id="btn">Подключить датчик</button>
+  <div class="err" id="err"></div>
+  <div class="updated" id="upd"></div>
+</div>
+
+<script>
+"use strict";
+const COMPANY_ID = 0xFFFF;      // company ID из вашего пакета
+const EXPECTED_VERSION = 2;
+
+const HIST_MAX = 120;
+const hist = {t:[], h:[], p:[]};
+let lastP = null, advWatch = null, lastSeen = null;
+
+const $ = id => document.getElementById(id);
+
+function setStatus(cls, text){
+  $('dot').className = 'dot ' + cls;
+  $('status').textContent = text;
+}
+function pushHist(key, v){
+  const a = hist[key]; a.push(v);
+  if (a.length > HIST_MAX) a.shift();
+}
+function fmtTrend(cur, prev){
+  if (prev == null) return {cls:'', txt:'первое измерение'};
+  const d = cur - prev;
+  if (Math.abs(d) < 1e-9) return {cls:'stable', txt:'без изменений'};
+  return {cls: d>0?'up':'down', txt:(d>0?'▲ растёт':'▼ падает') + ' на ' + Math.abs(d).toFixed(2).replace('.',',')};
+}
+
+// ---------- Парсинг пакета формата v2 ----------
+// Manufacturer data: [company_id(2)] [ver(1)] [t int16LE ×10 °C] [p uint16LE ×10 гПа] [h uint16LE ×10 %] [u uint16LE мВ]
+// В событии AdvertisementReceived значение карты может включать или не включать 2 байта company ID — определяем по длине.
+function parsePacket(dv){
+  let off = 0;
+  if (dv.byteLength === 11) off = 2;          // company ID включён в DataView
+  else if (dv.byteLength !== 9) return null;  // неожиданная длина
+  const ver = dv.getUint8(off);
+  if (ver !== EXPECTED_VERSION) return null;
+  return {
+    t: dv.getInt16(off+1, true) / 10,        // °C
+    p: dv.getUint16(off+3, true) / 10,       // гПа
+    h: dv.getUint16(off+5, true) / 10,       // %
+    u: dv.getUint16(off+7, true)             // мВ
+  };
+}
+
+function mmHg(hPa){ return hPa * 0.750062; }
+
+function battState(mv){
+  // приблизительная оценка для Li-ion 3.7 В (линейно 3.3–4.2 В)
+  const pct = Math.max(0, Math.min(100, Math.round((mv - 3300) / (4200 - 3300) * 100)));
+  return pct;
+}
+
+function pressureHint(hPa){
+  const mm = mmHg(hPa);
+  if (mm >= 760) return 'Высокое давление — спокойный день';
+  if (mm >= 745) return 'Нормальное давление';
+  return 'Низкое давление — возможно, непогода';
+}
+
+function render(d, ts){
+  // Температура
+  $('tV').innerHTML = d.t.toFixed(1).replace('.',',') + '<small>°C</small>';
+  const tTr = fmtTrend(d.t, hist.t.length>1 ? hist.t[hist.t.length-2] : null);
+  $('tT').className = 'trend ' + tTr.cls; $('tT').textContent = tTr.txt;
+  pushHist('t', d.t); drawSpark('tS', hist.t, getComputedStyle(document.documentElement).getPropertyValue('--temp').trim());
+  $('tV').style.color = d.t < 5 ? 'var(--hum)' : (d.t > 30 ? 'var(--bad)' : 'var(--temp)');
+
+  // Влажность
+  $('hV').innerHTML = d.h.toFixed(1).replace('.',',') + '<small>%</small>';
+  const hTr = fmtTrend(d.h, hist.h.length>1 ? hist.h[hist.h.length-2] : null);
+  $('hT').className = 'trend ' + hTr.cls; $('hT').textContent = hTr.txt;
+  pushHist('h', d.h); drawSpark('hS', hist.h, getComputedStyle(document.documentElement).getPropertyValue('--hum').trim());
+  $('hT').textContent = hTr.txt + (d.h < 30 ? ' · сухо' : d.h > 65 ? ' · влажно' : d.h>1e9?'':' · комфортно');
+
+  // Давление (в мм рт. ст.)
+  const mm = mmHg(d.p);
+  $('pV').innerHTML = mm.toFixed(1).replace('.',',') + '<small>мм рт. ст.</small>';
+  const pTr = fmtTrend(mm, lastP);
+  $('pT').className = 'trend ' + pTr.cls; $('pT').textContent = pTr.txt;
+  $('pH').textContent = pressureHint(d.p) + ' · ' + d.p.toFixed(1).replace('.',',') + ' гПа';
+  lastP = mm;
+  pushHist('p', mm); drawSpark('pS', hist.p, getComputedStyle(document.documentElement).getPropertyValue('--pres').trim());
+
+  // Батарея
+  $('bV').innerHTML = (d.u/1000).toFixed(2).replace('.',',') + '<small>В</small>';
+  const pct = battState(d.u);
+  $('bFill').style.width = pct + '%';
+  $('bBar').className = 'battbar' + (pct<20?' crit':pct<40?' low':'');
+  $('bH').textContent = '≈ ' + pct + '% заряда (Li-ion, оценка по напряжению)';
+
+  const now = new Date(ts || Date.now());
+  $('upd').textContent = 'обновлено в ' + now.toLocaleTimeString('ru-RU');
+}
+
+// ---------- Спарклайны ----------
+function drawSpark(id, data, color){
+  const c = $(id), dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  c.width = w*dpr; c.height = h*dpr;
+  const ctx = c.getContext('2d'); ctx.scale(dpr,dpr);
+  ctx.clearRect(0,0,w,h);
+  if (data.length < 2) return;
+  const min = Math.min(...data), max = Math.max(...data);
+  const span = (max - min) || 1;
+  const pad = 6;
+  ctx.beginPath();
+  data.forEach((v,i)=>{
+    const x = pad + i/(data.length-1)*(w-2*pad);
+    const y = h-pad - (v-min)/span*(h-2*pad);
+    i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+  });
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin='round'; ctx.stroke();
+  // мягкая заливка под линией
+  const last = data[data.length-1];
+  const lx = pad + (data.length-1)/(data.length-1)*(w-2*pad);
+  const ly = h-pad - (last-min)/span*(h-2*pad);
+  ctx.lineTo(lx, h); ctx.lineTo(pad, h); ctx.closePath();
+  ctx.globalAlpha = .12; ctx.fillStyle = color; ctx.fill();
+}
+
+// ---------- Подключение ----------
+async function connect(){
+  $('err').textContent = '';
+  try{
+    setStatus('wait','Ищу датчик…');
+    $('btn').disabled = true;
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ manufacturerData: [{ companyIdentifier: COMPANY_ID }] }],
+      // для совместимости можно раскомментировать optionalServices, если датчик ещё и GATT-сервис отдаёт
+      // optionalServices: ['environmental_sensing']
+    });
+    setStatus('on','Подключено · ' + (device.name || 'датчик'));
+    device.addEventListener('gattserverdisconnected', ()=>{
+      setStatus('','Соединение потеряно');
+      $('btn').disabled = false; $('btn').textContent = 'Подключить заново';
+    });
+    // Данные приходят в advertising-пакетах — слушаем их
+    if (device.watchAdvertisements){
+      advWatch = new AbortController();
+      await device.watchAdvertisements({ signal: advWatch.signal });
+    } else {
+      setStatus('wait','Слушаю рекламу не удалось — нужен Chrome/Edge');
+    }
+    device.addEventListener('advertisementreceived', ev => {
+      setStatus('on','Подключено · ' + (device.name || 'датчик'));
+      const md = ev.manufacturerData && ev.manufacturerData.get(COMPANY_ID);
+      if (!md) return;
+      const d = parsePacket(md);
+      if (d) render(d, ev.time);
+      else $('err').textContent = 'Получен пакет неизвестной версии (ожидалась v2)';
+    });
+  }catch(e){
+    if (e.name === 'NotFoundError'){
+      setStatus('','Датчик не найден'); $('err').textContent = 'Убедитесь, что датчик включён и рекламирует manufacturer data с company ID 0xFFFF.';
+    } else {
+      setStatus('','Ошибка'); $('err').textContent = e.message;
+    }
+  }
+  $('btn').disabled = false;
+}
+$('btn').addEventListener('click', connect);
+setStatus('','Не подключено');
+</script>
+</body>
+</html>
