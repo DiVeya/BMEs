@@ -98,7 +98,8 @@
 
 <script>
 "use strict";
-const COMPANY_ID = 0xFFFF;      // company ID из вашего пакета
+const COMPANY_ID = 0xFFFF;              // company ID из вашего пакета
+const DEVICE_NAME_PREFIX = 'Meteo-BME280'; // имя из scan response
 const EXPECTED_VERSION = 2;
 
 const HIST_MAX = 120;
@@ -218,13 +219,19 @@ function drawSpark(id, data, color){
 // ---------- Подключение ----------
 async function connect(){
   $('err').textContent = '';
+  if (!navigator.bluetooth){
+    setStatus('','Нет поддержки Web Bluetooth');
+    $('err').textContent = 'Откройте страницу в Chrome или Edge (на iOS не работает).';
+    return;
+  }
   try{
     setStatus('wait','Ищу датчик…');
     $('btn').disabled = true;
     const device = await navigator.bluetooth.requestDevice({
-      filters: [{ manufacturerData: [{ companyIdentifier: COMPANY_ID }] }],
-      // для совместимости можно раскомментировать optionalServices, если датчик ещё и GATT-сервис отдаёт
-      // optionalServices: ['environmental_sensing']
+      // Ищем по имени из scan response — надёжнее, чем фильтр по manufacturer data
+      filters: [{ namePrefix: DEVICE_NAME_PREFIX }],
+      // Без этого Chrome в ряде версий не передаёт manufacturer data в событие рекламы
+      optionalManufacturerData: [COMPANY_ID]
     });
     setStatus('on','Подключено · ' + (device.name || 'датчик'));
     device.addEventListener('gattserverdisconnected', ()=>{
@@ -236,7 +243,8 @@ async function connect(){
       advWatch = new AbortController();
       await device.watchAdvertisements({ signal: advWatch.signal });
     } else {
-      setStatus('wait','Слушаю рекламу не удалось — нужен Chrome/Edge');
+      setStatus('wait','Не удаётся слушать рекламу');
+      $('err').textContent = 'watchAdvertisements недоступен. Включите в chrome://flags флаг Experimental Web Platform features и перезапустите браузер.';
     }
     device.addEventListener('advertisementreceived', ev => {
       setStatus('on','Подключено · ' + (device.name || 'датчик'));
@@ -248,7 +256,8 @@ async function connect(){
     });
   }catch(e){
     if (e.name === 'NotFoundError'){
-      setStatus('','Датчик не найден'); $('err').textContent = 'Убедитесь, что датчик включён и рекламирует manufacturer data с company ID 0xFFFF.';
+      setStatus('','Датчик не найден');
+      $('err').textContent = 'Убедитесь, что датчик в эфире (проверьте в nRF Connect) и телефон рядом с ним. Имя в эфире: ' + DEVICE_NAME_PREFIX + '.';
     } else {
       setStatus('','Ошибка'); $('err').textContent = e.message;
     }
