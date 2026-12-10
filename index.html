@@ -228,11 +228,9 @@ async function connect(){
     setStatus('wait','Ищу датчик…');
     $('btn').disabled = true;
     const device = await navigator.bluetooth.requestDevice({
-      // Ищем по имени из scan response — надёжнее, чем фильтр по manufacturer data
-      filters: [{ namePrefix: DEVICE_NAME_PREFIX }],
-      // Без этого Chrome в ряде версий не передаёт manufacturer data в событие рекламы
-      optionalManufacturerData: [COMPANY_ID]
-    });
+  acceptAllDevices: true,
+  optionalManufacturerData: [0xFFFF]
+});
     setStatus('on','Подключено · ' + (device.name || 'датчик'));
     device.addEventListener('gattserverdisconnected', ()=>{
       setStatus('','Соединение потеряно');
